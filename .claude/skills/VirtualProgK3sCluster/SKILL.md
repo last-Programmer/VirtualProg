@@ -103,12 +103,15 @@ The VM account is `dev`.
 
 ## 5. Create the network
 
-1. `network_manage add` with `network: <name>-network` and `type: "Shared"`. Leave `subnet`
-   out for a free random one.
-2. `network_query info` for `<name>-network`: note its subnet, for example `192.168.105.0`.
-   The addresses are fixed from here on (`<prefix>` is the subnet without its last `.0`):
-   server `<prefix>.10`, agents `<prefix>.11` … `<prefix>.<10+N>`.
-3. `network_query sources`: note the exact source value for `<name>-network`, for
+1. Pick the subnet: `192.168.<n>.0` with `<n>` random in 100–250, skipping any `<n>` already
+   used by another network (`network_query list`, then `network_query info` for each) or by the
+   Mac (`netstat -rn -f inet | grep '^192\.168\.'`). Don't let VirtualProg pick one: its
+   random subnets can fall in `172.16–31.x` or `10.x`, which can overlap k3s's pod and service
+   networks (`10.42.0.0/16`, `10.43.0.0/16`).
+2. `network_manage add` with `network: <name>-network`, `type: "Shared"` and that `subnet`.
+3. The addresses are fixed from here on (`<prefix>` is the subnet without its last `.0`, for
+   example `192.168.105`): server `<prefix>.10`, agents `<prefix>.11` … `<prefix>.<10+N>`.
+4. `network_query sources`: note the exact source value for `<name>-network`, for
    `vm_config_device`'s `type`.
 
 ## 6. Create the VMs (don't start any yet)
