@@ -41,6 +41,17 @@ Stop with a short, actionable message if any check fails:
 - **Memory:** note the Mac's memory (`sysctl -n hw.memsize`, in bytes) for the size question.
 - **kubectl:** `command -v kubectl`. If it's missing, the cluster still works (the skill then
   checks it over SSH), but suggest `brew install kubectl` to use the cluster from the Mac.
+- **SSH key folder** (`<keydir>`, normally `~/.ssh`): the skill keeps a key there that's
+  used only for this cluster. Check that Claude Code can write it, before anything is created:
+  `mkdir -p ~/.ssh && chmod 700 ~/.ssh && : > ~/.ssh/.vp-write-test && rm ~/.ssh/.vp-write-test`.
+  If that fails (the user declined the permission prompt, or a sandbox or deny rule blocks
+  `~/.ssh`), follow [SSH key folder](#ssh-key-folder) before going on.
+- **Kubeconfig folder** (`<kubedir>`, normally `~/.kube`): check it the same way:
+  `mkdir -p ~/.kube && : > ~/.kube/.vp-write-test && rm ~/.kube/.vp-write-test`. If that
+  fails, ask (AskUserQuestion) whether to **Allow `~/.kube`** (approve it or allow it with
+  `/permissions`, then check again) or use **Another folder**, chosen with the same rules as
+  in [SSH key folder](#ssh-key-folder), since the kubeconfig holds the cluster's admin
+  credentials. Write `<kubedir>/<name>.yaml` wherever this skill shows `~/.kube/<name>.yaml`.
 
 ## 2. Ask
 
@@ -77,7 +88,7 @@ something** / **Cancel**):
 
 - the VMs with role, CPU, memory and disk, and the total memory;
 - the network `<name>-network` (shared: internet access, reachable from the Mac);
-- the files on the Mac: SSH key `~/.ssh/id_ed25519_<name>` (new, only for this cluster) and
+- the files on the Mac: SSH key `<keydir>/id_ed25519_<name>` (new, only for this cluster) and
   kubeconfig `~/.kube/<name>.yaml`; `~/.kube/config` and existing SSH keys aren't touched;
 - the time: usually 5–10 minutes, most of it the first start installing packages and k3s.
 
@@ -86,17 +97,17 @@ something** / **Cancel**):
 Sign-in is by SSH key only: the kubeconfig is copied from the server over SSH. Don't look for
 or use the user's existing keys; the cluster gets a key of its own:
 
-1. If `~/.ssh/id_ed25519_<name>` already exists (a re-run for the same name), reuse it.
+1. If `<keydir>/id_ed25519_<name>` already exists (a re-run for the same name), reuse it.
    Otherwise create it:
 
    ```bash
-   mkdir -p ~/.ssh && chmod 700 ~/.ssh
-   ssh-keygen -t ed25519 -N '' -C "k3s-<name>" -f ~/.ssh/id_ed25519_<name>
+   mkdir -p <keydir> && chmod 700 <keydir>
+   ssh-keygen -t ed25519 -N '' -C "k3s-<name>" -f <keydir>/id_ed25519_<name>
    ```
 
-2. Read `~/.ssh/id_ed25519_<name>.pub` for `ssh_key`. Never read or print the private key.
+2. Read `<keydir>/id_ed25519_<name>.pub` for `ssh_key`. Never read or print the private key.
 3. Every `ssh` and `scp` command below takes
-   `-i ~/.ssh/id_ed25519_<name> -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`
+   `-i <keydir>/id_ed25519_<name> -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new`
    (written `<ssh opts>`), so ssh uses only this key and accepts each new VM's host key.
 
 The VM account is `dev`.
@@ -191,7 +202,8 @@ On `error`, get `vm_query cloud_init_logs` for that VM, explain the cause in pla
 2. With kubectl installed, rename the context from `default` to the cluster name:
    `KUBECONFIG=~/.kube/<name>.yaml kubectl config rename-context default <name>`.
 3. If ssh reports that the host key changed (an old VM had the same IP), ask before running
-   `ssh-keygen -R <ip>`, and mention that it replaces `~/.ssh/known_hosts.old`.
+   `ssh-keygen -R <ip>` (add `-f <keydir>/known_hosts` when `<keydir>` isn't `~/.ssh`), and
+   mention that it replaces `known_hosts.old` next to that file.
 
 ## 10. Verify
 
@@ -229,9 +241,9 @@ Finish with a summary in this shape (fill in the real values; only mention Traef
     kubectl get nodes
 
 **Sign in to a node**
-    ssh -i ~/.ssh/id_ed25519_<name> dev@<prefix>.10
+    ssh -i <keydir>/id_ed25519_<name> dev@<prefix>.10
 
-**Files on your Mac**: kubeconfig `~/.kube/<name>.yaml`, SSH key `~/.ssh/id_ed25519_<name>`.
+**Files on your Mac**: kubeconfig `~/.kube/<name>.yaml`, SSH key `<keydir>/id_ed25519_<name>`.
 ```
 
 Then a short **Good to know** list:
@@ -252,7 +264,7 @@ Then a short **Good to know** list:
   has to be shut down first, because the network's IP reservations can't change while one of
   its VMs runs.
 - **Removing it:** delete the VMs in VirtualProg, then the network `<name>-network`, then
-  `~/.kube/<name>.yaml` and `~/.ssh/id_ed25519_<name>` (and `.pub`).
+  `~/.kube/<name>.yaml` and `<keydir>/id_ed25519_<name>` (and `.pub`).
 
 ## Adding agents later
 
@@ -267,6 +279,33 @@ When asked to add agents to a cluster this skill made:
 4. Repeat steps 6.3, 6.5 (with `vm: <name>-agent<i>` one at a time for numbers that don't
    follow `count`'s naming), 6.6, 7, 8 and 10 for the new agents, then start the rest of the
    cluster, server first.
+
+## SSH key folder
+
+Used when step 1's check of `~/.ssh` fails. Say in one line why it matters: the skill makes a
+private key just for this cluster, and Claude Code can't write `~/.ssh`. Then ask with
+AskUserQuestion:
+
+- **Allow `~/.ssh`** (recommended): approve the write when Claude Code asks, or allow it with
+  `/permissions`, then run the check again.
+- **Another folder**: the user names a folder Claude Code may write, such as `~/vp-keys`.
+  Refuse a folder inside a git work tree (`git -C <folder> rev-parse --is-inside-work-tree`
+  succeeds) or a synced one (iCloud Drive, Dropbox, OneDrive, Google Drive): it would hold a
+  private key. Create it with `mkdir -p <folder> && chmod 700 <folder>`, run the same check
+  there, and use it as `<keydir>`.
+- **I'll create the key myself**: the user runs
+  `ssh-keygen -t ed25519 -N '' -C "k3s-<name>" -f ~/.ssh/id_ed25519_<name>` in their own
+  Terminal and pastes the output of `cat ~/.ssh/id_ed25519_<name>.pub` (a public key is safe
+  to share). `<keydir>` stays `~/.ssh`. If Claude Code can't read the private key either, the
+  SSH steps fail: then give the user each SSH command to run and ask for its output.
+- **Cancel**.
+
+Never put the key in the project folder (one `git add` away from being published) or in a VM's
+bundle (clones, exports, templates and registry pushes copy the bundle, key included).
+
+When `<keydir>` isn't `~/.ssh`, write its full path wherever this skill shows `<keydir>`, and
+add `-o UserKnownHostsFile=<keydir>/known_hosts` to `<ssh opts>`, so nothing is written to
+`~/.ssh`.
 
 ## Troubleshooting
 

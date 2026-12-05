@@ -1,0 +1,476 @@
+#!/bin/bash
+# vp-github-runner: GitHub Actions jobs in throwaway VirtualProg VMs.
+#
+# Each runner slot keeps one VM ready: a linked clone of the base VM, registered with GitHub as
+# a single-use (just-in-time) runner. The VM runs one job, powers off, is deleted, and a fresh
+# clone takes its place. Installed by the VirtualProgGitHubRunner Claude Code skill.
+#
+# Usage: vp-github-runner <command> <name>
+#   install    Write the launchd agent and start it (runs at login, restarts if it stops)
+#   start      Start the launchd agent
+#   stop       Stop the agent: removes the job VMs and their GitHub registrations
+#   restart    Stop, then start
+#   status     Show the agent, the job VMs and the runners GitHub knows about
+#   logs       Follow the log
+#   cleanup    Remove leftover job VMs and runner registrations (agent must be stopped)
+#   uninstall  Stop the agent and remove it (the base VM and the settings stay)
+#   run        Run in the foreground (what launchd runs)
+#
+# Settings: ~/Library/Application Support/VirtualProgGitHubRunner/<name>/runner.conf
+
+set -uo pipefail
+
+APP_DIR="$HOME/Library/Application Support/VirtualProgGitHubRunner"
+LOG_DIR="$HOME/Library/Logs/VirtualProgGitHubRunner"
+SELF="$APP_DIR/vp-github-runner"
+
+die() { echo "vp-github-runner: $*" >&2; exit 1; }
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+load_config() {
+  NAME="$1"
+  [[ "$NAME" =~ ^[a-z][a-z0-9-]*$ ]] || die "invalid name: $NAME"
+  CONF_DIR="$APP_DIR/$NAME"
+  CONF="$CONF_DIR/runner.conf"
+  [ -f "$CONF" ] || die "no settings at $CONF"
+  # shellcheck source=/dev/null
+  . "$CONF"
+  : "${SCOPE:?}" "${TARGET:?}" "${BASE_VM:?}" "${CHECKPOINT:?}" "${SLOTS:?}" "${LABELS:?}"
+  : "${SSH_KEY:?}" "${VPVM:?}" "${GH:?}"
+  RUNNER_GROUP_ID="${RUNNER_GROUP_ID:-1}"
+  MAX_JOB_MINUTES="${MAX_JOB_MINUTES:-360}"
+  SSH_USER="${SSH_USER:-runner}"
+  LABEL="com.makeprog.virtualprog.github-runner.$NAME"
+  PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+  LOG="$LOG_DIR/$NAME.log"
+  STATE="$CONF_DIR/state"
+  case "$SCOPE" in
+    repo) API="repos/$TARGET/actions/runners" ;;
+    org) API="orgs/$TARGET/actions/runners" ;;
+    *) die "SCOPE must be repo or org" ;;
+  esac
+}
+
+# --- VirtualProg ---------------------------------------------------------------------------
+
+app_running() { pgrep -xq VirtualProg; }
+
+vm_state() { # prints the VM's state, nothing if it doesn't exist, "unknown" if vpvm failed
+  local out
+  out=$("$VPVM" list --format json 2>/dev/null)
+  if ! printf '%s' "$out" | jq -e '.vms' >/dev/null 2>&1; then
+    echo unknown
+    return
+  fi
+  printf '%s' "$out" | jq -r --arg n "$1" '.vms[] | select(.name == $n) | .info.state'
+}
+
+job_vms() {
+  "$VPVM" list --format json 2>/dev/null |
+    jq -r --arg n "$NAME" '.vms[]? | .name | select(test("^" + $n + "-job-[0-9]+$"))' 2>/dev/null
+}
+
+wait_state() { # vm state seconds
+  local i
+  for ((i = 0; i < $3; i += 2)); do
+    [ "$(vm_state "$1")" = "$2" ] && return 0
+    sleep 2
+  done
+  return 1
+}
+
+destroy_vm() {
+  local vm="$1" st
+  st=$(vm_state "$vm")
+  [ -z "$st" ] && return 0
+  [ "$st" = unknown ] && { log "$vm: VirtualProg didn't answer; not removed yet"; return 1; }
+  if [ "$st" != stopped ]; then
+    "$VPVM" stop "$vm" >/dev/null 2>&1
+    wait_state "$vm" stopped 60 || log "$vm: didn't stop (state: $(vm_state "$vm"))"
+  fi
+  "$VPVM" delete "$vm" >/dev/null 2>&1
+  local i
+  for ((i = 0; i < 30; i++)); do
+    [ -z "$(vm_state "$vm")" ] && return 0
+    sleep 2
+  done
+  log "$vm: couldn't delete it"
+  return 1
+}
+
+# Linked clones of one parent are made one at a time.
+lock() {
+  local i
+  for ((i = 0; i < 300; i++)); do
+    mkdir "$STATE/clone.lock" 2>/dev/null && return 0
+    sleep 1
+  done
+  return 1
+}
+unlock() { rmdir "$STATE/clone.lock" 2>/dev/null; }
+
+# VirtualProg makes a linked clone in the background and refuses a new one while another
+# checkpoint or clone operation of the base VM runs, so retry while busy, then wait for it.
+make_clone() { # slot vm
+  local out i
+  for ((i = 0; i < 40; i++)); do
+    out=$("$VPVM" linkedclone create "$BASE_VM" "$2" --from-checkpoint "$CHECKPOINT" --isolated 2>&1)
+    case "$out" in
+      *"in progress"*) sleep 3 ;;
+      *) break ;;
+    esac
+  done
+  if ! wait_state "$2" stopped 120; then
+    log "slot $1: couldn't make the linked clone $2 of $BASE_VM (checkpoint '$CHECKPOINT'): $(printf '%s' "$out" | tail -1)"
+    return 1
+  fi
+  return 0
+}
+
+# --- GitHub ---------------------------------------------------------------------------------
+
+register() { # runner-name -> prints "<id> <encoded jit config>"
+  local args=(-X POST "$API/generate-jitconfig" -f "name=$1" -F "runner_group_id=$RUNNER_GROUP_ID"
+    -f "work_folder=_work")
+  local l
+  IFS=',' read -ra ls <<<"$LABELS"
+  for l in "${ls[@]}"; do args+=(-f "labels[]=$l"); done
+  "$GH" api "${args[@]}" --jq '"\(.runner.id) \(.encoded_jit_config)"'
+}
+
+unregister() { # runner id; a runner that ran its job is already gone (404)
+  [ -n "${1:-}" ] || return 0
+  "$GH" api -X DELETE "$API/$1" >/dev/null 2>&1 || true
+}
+
+our_runners() { # prints "id name status busy" for this name's runners
+  "$GH" api --paginate "$API?per_page=100" \
+    --jq ".runners[] | select(.name | test(\"^$NAME-[0-9]+-[0-9]{14}\$\")) | \"\(.id) \(.name) \(.status) \(.busy)\"" 2>/dev/null
+}
+
+# --- One slot -------------------------------------------------------------------------------
+
+# A clone gets a new MAC address, and so a new DHCP lease, every time. Leases last a day, so a
+# busy slot would use up the Mac's address pool: give each slot a fixed MAC instead, derived
+# from the runner set's name and the slot number (locally administered, unicast).
+slot_mac() {
+  local h
+  h=$(printf '%s' "$NAME-$1" | md5)
+  echo "02:${h:0:2}:${h:2:2}:${h:4:2}:${h:6:2}:${h:8:2}"
+}
+
+set_slot_mac() { # slot vm
+  local mac net
+  mac=$(slot_mac "$1")
+  net=$("$VPVM" config network list "$2" --format json 2>/dev/null | jq -r '.networks[0].id // empty')
+  [ -n "$net" ] && "$VPVM" config network update "$2" --net "$net" --mac "$mac" >/dev/null 2>&1
+  "$VPVM" config network list "$2" --format json 2>/dev/null |
+    jq -e --arg m "$mac" '.networks[0].macAddress == $m' >/dev/null 2>&1 ||
+    log "slot $1: couldn't give $2 the slot's MAC address $mac; it uses a new one"
+}
+
+ssh_vm() {
+  ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    "$SSH_USER@$1" "${@:2}"
+}
+
+stopping() { [ -e "$STATE/stop" ]; }
+
+elapsed() { # since epoch seconds -> "4m 05s"
+  local d=$(($(date +%s) - $1))
+  printf '%dm %02ds' $((d / 60)) $((d % 60))
+}
+
+slot_cleanup() { # slot
+  local vm="$NAME-job-$1" id
+  id=$(cat "$STATE/slot-$1.id" 2>/dev/null)
+  unregister "$id"
+  rm -f "$STATE/slot-$1.id"
+  destroy_vm "$vm"
+}
+
+slot_once() { # slot; returns 0 after a job (or an idle runner that ended), 1 on a setup failure
+  local slot="$1" vm="$NAME-job-$1" runner reg id jit ip start st
+  runner="$NAME-$slot-$(date +%Y%m%d%H%M%S)"
+
+  slot_cleanup "$slot" || return 1
+  stopping && return 0
+
+  if ! reg=$(register "$runner") || [ -z "$reg" ]; then
+    log "slot $slot: GitHub refused the runner registration (check 'gh auth status' and admin rights on $TARGET)"
+    return 1
+  fi
+  id="${reg%% *}"
+  jit="${reg#* }"
+  echo "$id" >"$STATE/slot-$slot.id"
+
+  lock || { log "slot $slot: clone lock timed out"; return 1; }
+  if ! make_clone "$slot" "$vm"; then
+    unlock
+    return 1
+  fi
+  unlock
+  set_slot_mac "$slot" "$vm"
+
+  "$VPVM" start "$vm" >/dev/null 2>&1
+  ip=$("$VPVM" wait "$vm" --timeout 300 --quiet 2>/dev/null | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1)
+  if [ -z "$ip" ]; then
+    log "slot $slot: $vm didn't become ready within 5 minutes"
+    return 1
+  fi
+
+  # The single-use configuration goes over SSH's standard input, never on a command line.
+  if ! printf '%s' "$jit" | ssh_vm "$ip" 'umask 077; cat > ~/.vp-runner-jit && sudo systemctl start vp-runner-job'; then
+    log "slot $slot: couldn't start the runner in $vm ($ip)"
+    return 1
+  fi
+  log "slot $slot: $runner ready in $vm ($ip)"
+
+  # Runner.Worker is the process that runs a job: its start is when the job starts.
+  local job_start=""
+  while :; do
+    sleep 10
+    if stopping; then
+      unregister "$id" # an idle runner then exits and the VM powers off
+      wait_state "$vm" stopped 30
+      return 0
+    fi
+    if ! app_running; then
+      log "slot $slot: VirtualProg quit; $runner ends"
+      return 0
+    fi
+    st=$(vm_state "$vm")
+    [ "$st" = unknown ] && continue
+    if [ "$st" = stopped ] || [ -z "$st" ]; then
+      if [ -n "$job_start" ]; then
+        log "slot $slot: $runner done; the job took $(elapsed "$job_start")"
+      else
+        log "slot $slot: $runner done"
+      fi
+      return 0
+    fi
+    if [ -z "$job_start" ]; then
+      if ssh_vm "$ip" 'pgrep -f "[R]unner.Worker" >/dev/null' 2>/dev/null; then
+        job_start=$(date +%s)
+        log "slot $slot: $runner took a job"
+      fi
+    elif (($(date +%s) - job_start > MAX_JOB_MINUTES * 60)); then
+      log "slot $slot: $runner's job passed the $MAX_JOB_MINUTES-minute limit; stopping $vm"
+      return 0
+    fi
+  done
+}
+
+slot_loop() {
+  local slot="$1" failures=0 delay
+  while ! stopping; do
+    if ! app_running; then
+      sleep 15
+      continue
+    fi
+    if slot_once "$slot"; then
+      failures=0
+    else
+      failures=$((failures + 1))
+      delay=$((15 * (1 << (failures > 5 ? 5 : failures))))
+      ((delay > 300)) && delay=300
+      log "slot $slot: retrying in ${delay}s"
+      local i
+      for ((i = 0; i < delay; i += 5)); do
+        stopping && break
+        sleep 5
+      done
+    fi
+  done
+  slot_cleanup "$slot"
+}
+
+# --- Commands -------------------------------------------------------------------------------
+
+cmd_cleanup() {
+  local vm id rest
+  if ! app_running; then
+    echo "VirtualProg isn't running: job VMs are left for the next start (open VirtualProg and run cleanup again)."
+  else
+    for vm in $(job_vms); do
+      echo "Removing $vm"
+      destroy_vm "$vm"
+    done
+  fi
+  while read -r id rest; do
+    [ -n "$id" ] || continue
+    if "$GH" api -X DELETE "$API/$id" >/dev/null 2>&1; then
+      echo "Removed the runner ${rest%% *} from GitHub"
+    else
+      echo "GitHub keeps the runner ${rest%% *} until it gives up on its last job; it's removed later"
+    fi
+  done < <(our_runners)
+  rm -f "$STATE"/slot-*.id
+  rmdir "$STATE/clone.lock" 2>/dev/null
+  return 0
+}
+
+cmd_run() {
+  mkdir -p "$STATE" "$LOG_DIR"
+  rm -f "$STATE/stop"
+  rmdir "$STATE/clone.lock" 2>/dev/null
+  log "starting: $SLOTS slot(s) for $SCOPE $TARGET, labels $LABELS, base $BASE_VM ($CHECKPOINT)"
+
+  local waited=0
+  until app_running && "$VPVM" list --format json 2>/dev/null | jq -e '.vms' >/dev/null 2>&1; do
+    if ((waited % 600 == 0)); then
+      if app_running; then
+        log "waiting for VirtualProg's CLI server (Settings > CLI > Enable CLI Server)"
+      else
+        log "waiting for VirtualProg to be opened"
+      fi
+    fi
+    sleep 30
+    waited=$((waited + 30))
+  done
+  cmd_cleanup | while read -r l; do log "$l"; done
+
+  local pids=() i
+  on_term() {
+    log "stopping: removing the job VMs and their runners"
+    touch "$STATE/stop"
+    local s
+    for ((s = 1; s <= SLOTS; s++)); do unregister "$(cat "$STATE/slot-$s.id" 2>/dev/null)"; done
+    wait "${pids[@]}" 2>/dev/null
+    cmd_cleanup | while read -r l; do log "$l"; done
+    log "stopped"
+    exit 0
+  }
+  trap on_term TERM INT
+
+  for ((i = 1; i <= SLOTS; i++)); do
+    slot_loop "$i" &
+    pids+=($!)
+    sleep 5
+  done
+  # Every 5 minutes, remove this set's runners that are offline and no slot uses: a runner
+  # whose VM was stopped during a job stays behind until GitHub gives up on the job.
+  while :; do
+    sleep 300 &
+    wait $!
+    sweep_runners
+  done
+}
+
+sweep_runners() {
+  local id name status busy s used
+  while read -r id name status busy; do
+    [ "$status" = offline ] || continue
+    used=no
+    for ((s = 1; s <= SLOTS; s++)); do
+      [ "$(cat "$STATE/slot-$s.id" 2>/dev/null)" = "$id" ] && used=yes
+    done
+    [ $used = no ] || continue
+    if "$GH" api -X DELETE "$API/$id" >/dev/null 2>&1; then
+      log "removed the leftover runner $name from GitHub"
+    fi
+  done < <(our_runners)
+}
+
+cmd_install() {
+  mkdir -p "$(dirname "$PLIST")" "$LOG_DIR"
+  cat >"$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>$SELF</string><string>run</string><string>$NAME</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>ExitTimeOut</key><integer>180</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+</dict>
+</plist>
+EOF
+  plutil -lint "$PLIST" >/dev/null || die "invalid launchd file $PLIST"
+  cmd_start
+}
+
+cmd_start() {
+  [ -f "$PLIST" ] || die "not installed: run 'install $NAME' first"
+  launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || launchctl kickstart "gui/$(id -u)/$LABEL"
+  echo "Started $LABEL. Log: $LOG"
+}
+
+agent_pid() {
+  launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | awk '/^\tpid =/ {print $3}'
+}
+
+cmd_stop() {
+  local pid i
+  if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+    pid=$(agent_pid)
+    echo "Stopping $LABEL: removing the job VMs and their runners (up to 3 minutes)..."
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null
+    if [ -n "$pid" ]; then
+      for ((i = 0; i < 190; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 1
+      done
+    fi
+  fi
+  echo "Stopped."
+}
+
+cmd_status() {
+  local loaded=no pid
+  launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && loaded=yes
+  pid=$(agent_pid)
+  echo "Runner set:  $NAME ($SCOPE $TARGET)"
+  echo "Agent:       $([ $loaded = yes ] && echo "running${pid:+ (pid $pid)}" || echo "stopped")"
+  echo "Slots:       $SLOTS, labels: $LABELS"
+  echo "Base VM:     $BASE_VM, checkpoint '$CHECKPOINT'"
+  if app_running; then
+    echo "Job VMs:"
+    local vm
+    for vm in $(job_vms); do echo "  $vm  $(vm_state "$vm")"; done
+  else
+    echo "Job VMs:     VirtualProg isn't running"
+  fi
+  echo "Runners on GitHub:"
+  our_runners | awk '{printf "  %s  %s%s\n", $2, $3, ($4 == "true" ? ", running a job" : "")}'
+  echo "Log:         $LOG"
+}
+
+cmd_uninstall() {
+  cmd_stop
+  rm -f "$PLIST"
+  cmd_cleanup
+  echo "Removed $LABEL. The base VM $BASE_VM and $CONF_DIR are kept."
+}
+
+[ $# -ge 1 ] || usage 1
+case "$1" in -h | --help | help) usage 0 ;; esac
+[ $# -eq 2 ] || usage 1
+command -v jq >/dev/null || die "jq is required"
+load_config "$2"
+mkdir -p "$STATE"
+case "$1" in
+  run) cmd_run ;;
+  install) cmd_install ;;
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  restart) cmd_stop; cmd_start ;;
+  status) cmd_status ;;
+  logs) tail -n 50 -f "$LOG" ;;
+  cleanup)
+    launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 && die "the agent is running: stop it first"
+    cmd_cleanup ;;
+  uninstall) cmd_uninstall ;;
+  *) usage 1 ;;
+esac

@@ -100,9 +100,11 @@ that everything works, and finish with a summary of how to use it.
 | [**VirtualProgCodingSandbox**](.claude/skills/VirtualProgCodingSandbox/SKILL.md) | An isolated Ubuntu VM with Claude Code, OpenAI Codex CLI or GitHub Copilot CLI, optionally with your git repository pushed in | [Coding Agents](https://makeprog.com/Products/VirtualProg/help/codingagents.html#quick-start-let-claude-code-set-it-up) |
 | [**VirtualProgK3sCluster**](.claude/skills/VirtualProgK3sCluster/SKILL.md) | A k3s Kubernetes cluster: one server and 1–10 agents on their own network with static IPs, and a kubeconfig so `kubectl` works from the Mac | [A k3s Cluster](https://makeprog.com/Products/VirtualProg/help/cloudimages.html#a-k3s-cluster) |
 | [**VirtualProgContainerHost**](.claude/skills/VirtualProgContainerHost/SKILL.md) | A Docker or rootless Podman host VM with a static IP and optional Rosetta for `amd64` images; `docker` or `podman` on the Mac runs in it, no Docker Desktop needed | [A Docker or Podman Host](https://makeprog.com/Products/VirtualProg/help/cloudimages.html#a-docker-or-podman-host) |
+| [**VirtualProgGitHubRunner**](.claude/skills/VirtualProgGitHubRunner/SKILL.md) | Self-hosted GitHub Actions runners for a private repository or organization, with every job in a fresh Linux VM (a linked clone) that's deleted after the job; Docker and optional Rosetta included | [A GitHub Actions Runner](https://makeprog.com/Products/VirtualProg/help/cloudimages.html#a-github-actions-runner) |
 
-**Install a skill:** copy its folder into `~/.claude/skills/` (for example
-`~/.claude/skills/VirtualProgK3sCluster/SKILL.md`), start Claude Code and type its name as a
+**Install a skill:** copy its whole folder into `~/.claude/skills/` (for example
+`~/.claude/skills/VirtualProgK3sCluster/SKILL.md`; VirtualProgGitHubRunner also has a script,
+`vp-github-runner`), start Claude Code and type its name as a
 command, such as `/VirtualProgK3sCluster`. Each Help section above has the exact steps.
 
 ## Before you open an issue

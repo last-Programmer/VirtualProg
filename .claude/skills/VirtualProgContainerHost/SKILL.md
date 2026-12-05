@@ -40,6 +40,12 @@ Stop with a short, actionable message if a required check fails:
   `docker compose version`, `docker buildx version`, `command -v podman`, `command -v brew`.
 - **Rosetta** (only matters if the user wants it): `/usr/bin/arch -x86_64 /usr/bin/true`
   succeeds when Rosetta is installed on the Mac.
+- **SSH key folder** (`<keydir>`, normally `~/.ssh`): the skill keeps a key there that's
+  used only for this VM. Check that Claude Code can write it, before anything is created:
+  `mkdir -p ~/.ssh && chmod 700 ~/.ssh && : > ~/.ssh/.vp-write-test && rm ~/.ssh/.vp-write-test`.
+  If that fails (the user declined the permission prompt, or a sandbox or deny rule blocks
+  `~/.ssh`), follow [SSH key folder](#ssh-key-folder) before going on. The `vp-<name>`
+  entry also goes into `~/.ssh/config`, so the same check covers it.
 
 ## 2. Ask
 
@@ -97,23 +103,24 @@ Show a short plan and ask to go ahead (AskUserQuestion: **Create it** / **Change
 - the network `<name>-network` (shared: internet access, reachable from the Mac) and the VM's
   static IP once known (`<prefix>.10`);
 - the changes on the Mac:
-  - a new SSH key `~/.ssh/id_ed25519_<name>`, used only for this VM;
+  - a new SSH key `<keydir>/id_ed25519_<name>`, used only for this VM;
   - an entry `Host vp-<name>` in `~/.ssh/config` (marked, easy to remove; nothing else in the
-    file changes);
+    file changes), or, with another key folder, in `<keydir>/config` plus an `Include` line
+    the user adds to `~/.ssh/config`;
   - Docker: a context `<name>`; Podman: a connection `<name>`; made the default if chosen;
   - Homebrew packages, if chosen;
 - the time: usually 5–10 minutes, most of it the first start installing packages.
 
 ## 4. SSH key and SSH entry
 
-1. If `~/.ssh/id_ed25519_<name>` exists (a re-run for the same name), reuse it. Otherwise:
+1. If `<keydir>/id_ed25519_<name>` exists (a re-run for the same name), reuse it. Otherwise:
 
    ```bash
-   mkdir -p ~/.ssh && chmod 700 ~/.ssh
-   ssh-keygen -t ed25519 -N '' -C "vp-<name>" -f ~/.ssh/id_ed25519_<name>
+   mkdir -p <keydir> && chmod 700 <keydir>
+   ssh-keygen -t ed25519 -N '' -C "vp-<name>" -f <keydir>/id_ed25519_<name>
    ```
 
-2. Read `~/.ssh/id_ed25519_<name>.pub` for `ssh_key`.
+2. Read `<keydir>/id_ed25519_<name>.pub` for `ssh_key`.
 
 The `~/.ssh/config` entry is written in step 9, once the IP is known. The VM account is `dev`.
 
@@ -243,7 +250,9 @@ VM couldn't reach download.docker.com"), then go to step 12.
 
 ## 9. Connect the Mac
 
-1. **SSH entry.** Create `~/.ssh/config` (mode 600) if it's missing. Insert this block before
+1. **SSH entry.** If `<keydir>` isn't `~/.ssh`, follow
+   [SSH key folder](#ssh-key-folder) for where this block goes. Otherwise create
+   `~/.ssh/config` (mode 600) if it's missing. Insert this block before
    the file's first `Host` or `Match` line (so settings under `Host *` don't override it, and
    top-level lines such as `Include` stay global), or at the end if it has none:
 
@@ -252,7 +261,7 @@ VM couldn't reach download.docker.com"), then go to step 12.
    Host vp-<name>
      HostName <prefix>.10
      User dev
-     IdentityFile ~/.ssh/id_ed25519_<name>
+     IdentityFile <keydir>/id_ed25519_<name>
      IdentitiesOnly yes
      StrictHostKeyChecking accept-new
      ControlMaster auto
@@ -281,7 +290,7 @@ VM couldn't reach download.docker.com"), then go to step 12.
 
    ```bash
    ssh vp-<name> 'podman info --format "{{.Host.RemoteSocket.Path}}"'
-   podman system connection add <name> --identity ~/.ssh/id_ed25519_<name> \
+   podman system connection add <name> --identity <keydir>/id_ed25519_<name> \
      ssh://dev@<prefix>.10<socket path>          # add --default if chosen
    ```
 
@@ -327,7 +336,7 @@ lines):
 **Sign in to the VM**
     ssh vp-<name>
 
-**Files on your Mac**: SSH key `~/.ssh/id_ed25519_<name>`, the `vp-<name>` entry in
+**Files on your Mac**: SSH key `<keydir>/id_ed25519_<name>`, the `vp-<name>` entry in
 `~/.ssh/config`, and the Docker context or Podman connection `<name>`.
 ```
 
@@ -369,8 +378,10 @@ Then a **Good to know** list (only the parts for the chosen engine):
   Ubuntu.
 - **Removing it:** delete the VM in VirtualProg, then the network `<name>-network`; on the
   Mac, `docker context rm <name>` (switch away first if it's the current one) or
-  `podman system connection rm <name>`, the `vp-<name>` block in `~/.ssh/config`, the key
-  `~/.ssh/id_ed25519_<name>` (and `.pub`), and `ssh-keygen -R <prefix>.10`.
+  `podman system connection rm <name>`, the `vp-<name>` block in `~/.ssh/config` (or
+  `<keydir>/config` and its `Include` line), the key `<keydir>/id_ed25519_<name>` (and
+  `.pub`), and `ssh-keygen -R <prefix>.10` (with `-f <keydir>/known_hosts` for another key
+  folder).
 
 ## 12. If something fails
 
@@ -380,6 +391,48 @@ entry, context or connection) and offer, with AskUserQuestion: **Keep it to inve
 `destructive_action` after confirming the exact name, then the network, the context or
 connection and the SSH entry; keep the SSH key unless the user asks, so a re-run can reuse
 it).
+
+## SSH key folder
+
+Used when step 1's check of `~/.ssh` fails. Say in one line why it matters: the skill makes a
+private key just for this VM, and Claude Code can't write `~/.ssh`. Then ask with
+AskUserQuestion:
+
+- **Allow `~/.ssh`** (recommended): approve the write when Claude Code asks, or allow it with
+  `/permissions`, then run the check again.
+- **Another folder**: the user names a folder Claude Code may write, such as `~/vp-keys`.
+  Refuse a folder inside a git work tree (`git -C <folder> rev-parse --is-inside-work-tree`
+  succeeds) or a synced one (iCloud Drive, Dropbox, OneDrive, Google Drive): it would hold a
+  private key. Create it with `mkdir -p <folder> && chmod 700 <folder>`, run the same check
+  there, and use it as `<keydir>`.
+- **I'll create the key myself**: the user runs
+  `ssh-keygen -t ed25519 -N '' -C "vp-<name>" -f ~/.ssh/id_ed25519_<name>` in their own
+  Terminal and pastes the output of `cat ~/.ssh/id_ed25519_<name>.pub` (a public key is safe
+  to share). `<keydir>` stays `~/.ssh`. If Claude Code can't read the private key either, the
+  SSH steps fail: then give the user each SSH command to run and ask for its output.
+  The `Host vp-<name>` block in step 9 must then also be added by the user: show it and
+  ask them to insert it at the top of `~/.ssh/config`.
+- **Cancel**.
+
+Never put the key in the project folder (one `git add` away from being published) or in a VM's
+bundle (clones, exports, templates and registry pushes copy the bundle, key included).
+
+When `<keydir>` isn't `~/.ssh`, write its full path wherever this skill shows `<keydir>`. The
+`Host vp-<name>` block of step 9 then goes into `<keydir>/config` (mode 600), with its
+`ControlPath` moved and a `UserKnownHostsFile` line added:
+
+```
+  ControlPath <keydir>/vp-%C
+  UserKnownHostsFile <keydir>/known_hosts
+```
+
+Docker and Podman only read `~/.ssh/config`, so in step 9 ask the user (AskUserQuestion:
+**Done** / **Skip**) to add this line at the very top of `~/.ssh/config` themselves:
+`Include <keydir>/config`. With **Skip**, don't create the Docker context or Podman
+connection: run step 10's checks in the VM with `ssh -F <keydir>/config vp-<name>`, and say in
+the summary that the `Include` line finishes the setup. `podman system connection add` also
+records the VM's host key in `~/.ssh/known_hosts`; if that's blocked, give the user the
+command to run.
 
 ## Troubleshooting
 

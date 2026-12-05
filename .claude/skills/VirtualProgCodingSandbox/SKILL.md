@@ -42,9 +42,14 @@ Then, depending on the sign-in method:
 
 **SSH key**
 1. List the public keys: `ls ~/.ssh/*.pub`. If there are several, ask which one; if there is
-   one, use it.
-2. If there is none, ask before creating one. Suggest a key just for sandboxes:
-   `ssh-keygen -t ed25519 -N '' -C claude-sandbox -f ~/.ssh/id_ed25519_sandbox`
+   one, use it. If Claude Code can't read `~/.ssh`, ask the user to paste the public key to
+   use instead (`cat ~/.ssh/<key>.pub` in their own Terminal; a public key is safe to share).
+2. If there is none, ask before creating one. Suggest a key just for sandboxes,
+   `<keydir>/id_ed25519_sandbox`, where `<keydir>` is normally `~/.ssh`. First check that
+   Claude Code can write it:
+   `mkdir -p ~/.ssh && chmod 700 ~/.ssh && : > ~/.ssh/.vp-write-test && rm ~/.ssh/.vp-write-test`.
+   If that fails, follow [SSH key folder](#ssh-key-folder). Then:
+   `ssh-keygen -t ed25519 -N '' -C claude-sandbox -f <keydir>/id_ed25519_sandbox`
    (or let the user create it themselves and give the path).
 3. Read the `.pub` file's text for `ssh_key`. Never read or print the private key.
 
@@ -125,8 +130,9 @@ Then, depending on the sign-in method:
 2. Push:
    - **SSH key:** push it yourself:
      `GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" git -C <repo> push <remote> HEAD:<branch>`
-     (add `-i ~/.ssh/<key> -o IdentitiesOnly=yes` to the ssh command for a key that isn't a
-     default one).
+     (add `-i <keydir>/<key> -o IdentitiesOnly=yes` to the ssh command for a key that isn't a
+     default one, and `-o UserKnownHostsFile=<keydir>/known_hosts` when `<keydir>` isn't
+     `~/.ssh`).
    - **Password:** ssh reads it from the terminal, so pass it through a throwaway askpass
      script in a private temporary folder (the session's scratchpad if there is one, else
      `mktemp -d`; never in the repo), and delete the script right after:
@@ -159,7 +165,7 @@ ssh <username>@<ip>
 then the command of each agent they chose (`claude`, `codex`, `copilot`).
 
 With a key that isn't one ssh tries by default (such as `id_ed25519_sandbox`), add
-`-i ~/.ssh/<key>` to the ssh command.
+`-i <keydir>/<key>` to the ssh command.
 
 Add in a few lines:
 - Sign each agent in inside the VM, on first run: Claude Code with an Anthropic account or
@@ -177,3 +183,29 @@ Add in a few lines:
   `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`,
   `copilot --allow-all-tools`. Only mention the agents they chose.
 - Before risky runs, shut the VM down and take a checkpoint so it can be rolled back.
+
+## SSH key folder
+
+Used when Claude Code can't write `~/.ssh` for a new key (the user declined the permission
+prompt, or a sandbox or deny rule blocks it). Say in one line why it matters: the sandbox key
+is a private key, and Claude Code can't write `~/.ssh`. Then ask with AskUserQuestion:
+
+- **Allow `~/.ssh`** (recommended): approve the write when Claude Code asks, or allow it with
+  `/permissions`, then run the check again.
+- **Another folder**: the user names a folder Claude Code may write, such as `~/vp-keys`.
+  Refuse a folder inside a git work tree (`git -C <folder> rev-parse --is-inside-work-tree`
+  succeeds) or a synced one (iCloud Drive, Dropbox, OneDrive, Google Drive): it would hold a
+  private key. Create it with `mkdir -p <folder> && chmod 700 <folder>`, run the same check
+  there, and use it as `<keydir>`.
+- **I'll create the key myself**: the user runs
+  `ssh-keygen -t ed25519 -N '' -C claude-sandbox -f ~/.ssh/id_ed25519_sandbox` in their own
+  Terminal and pastes the output of `cat ~/.ssh/id_ed25519_sandbox.pub`. `<keydir>` stays
+  `~/.ssh`. If Claude Code can't read the private key either, give the user the push command
+  to run themselves.
+- **Password instead**: use the password sign-in method.
+- **Cancel**.
+
+Never put the key in the project folder (one `git add` away from being published) or in the
+VM's bundle (clones, exports, templates and registry pushes copy the bundle, key included).
+
+When `<keydir>` isn't `~/.ssh`, write its full path wherever this skill shows `<keydir>`.
