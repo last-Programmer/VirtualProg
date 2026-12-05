@@ -68,6 +68,7 @@ fleet of them controlled from a browser or a phone.
 | 🔌 **Integration** | Shared clipboard and folders, audio, the Mac's camera, USB passthrough (macOS 27+), Rosetta for Linux. |
 | 🌐 **Networking** | NAT and bridged networks, custom Shared and Host-Only networks with static IPs, port forwarding, IPv6 and custom MTU, VLAN (802.1Q), a network manager and live topology view, serial consoles and Web SSH. |
 | ⌨️ **Automation** | The `vpvm` command-line tool (macOS, Windows, Linux), an HTTP API with scoped access tokens, an MCP server for Claude, Cursor and GitHub Copilot, webhooks, URL schemes and Shortcuts. |
+| 🤖 **Agent Sandboxes** | Give an AI agent such as Claude Code, Codex, Cursor or GitHub Copilot a whole macOS, Linux or Windows computer: it sees the VM's screen and clicks, types and scrolls through the MCP server, and a checkpoint or snapshot wipes it back to clean in seconds. |
 | 🌍 **Anywhere** | A full web dashboard in any browser, and companion apps for iPhone, iPad and Android. |
 | 📊 **Insight** | Live CPU and memory charts, usage statistics, a log viewer and a disk space analyzer. |
 
