@@ -73,8 +73,12 @@ each version, see the [changelog](https://makeprog.com/Products/VirtualProg/help
 
 ### Linux virtual machines
 - Any ARM64 Linux on Apple silicon, and Linux on Intel Macs.
+- **Linux Cloud Images** *(Apple silicon)*: a ready-to-use Linux server in under a minute, with no
+  installer. Nine distributions (Ubuntu, Debian, Fedora, Rocky Linux, AlmaLinux, CentOS Stream,
+  openSUSE Leap and Tumbleweed, Alpine), set up on the first start by **cloud-init** with your account,
+  password or SSH key, hostname and disk size, and Guest Tools installed automatically.
 - Built-in installer downloads for Ubuntu, Debian, Fedora, Alpine, Kali, CentOS Stream, Rocky Linux,
-  NixOS and more, for both architectures.
+  AlmaLinux, NixOS and more, for both architectures.
 - Distro presets: Ubuntu, Debian, Fedora, Alpine, Manjaro, openSUSE, Kali, NixOS, Zorin OS.
 - Boot from an ISO, or directly from a **kernel, RAM disk and root file system** with custom boot
   arguments.
