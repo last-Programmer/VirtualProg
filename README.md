@@ -33,12 +33,14 @@ made by **[MakeProg](https://makeprog.com)**. Report bugs, suggest features and 
 every issue is read by the people who build VirtualProg.
 
 > [!NOTE]
-> VirtualProg's source code isn't public. This repository holds **issues and feature requests only**.
+> VirtualProg's source code isn't public. This repository holds **issues, feature requests and
+> [Claude Code skills](#claude-code-skills)**.
 
 ## Contents
 
 - [About VirtualProg](#about-virtualprog)
 - [Get VirtualProg](#get-virtualprog)
+- [Claude Code skills](#claude-code-skills)
 - [Before you open an issue](#before-you-open-an-issue)
 - [Reporting a bug](#reporting-a-bug)
 - [Requesting a feature](#requesting-a-feature)
@@ -84,6 +86,23 @@ across a team or organization? See [Enterprise Use](https://makeprog.com/Product
 
 **Requirements:** macOS 14.6 Sonoma or later. macOS and Windows VMs need an Apple silicon Mac
 (M1 or later); some features need a newer macOS, as the Help notes.
+
+## Claude Code skills
+
+If you use [Claude Code](https://claude.com/claude-code) on your Mac, these skills set up a
+complete VM environment for you: they ask a few questions, create and configure the VMs through
+VirtualProg's [MCP server](https://makeprog.com/Products/VirtualProg/help/mcp_server.html), check
+that everything works, and finish with a summary of how to use it.
+
+| Skill | What it builds | How to use it |
+|---|---|---|
+| [**VirtualProgCodingSandbox**](.claude/skills/VirtualProgCodingSandbox/SKILL.md) | An isolated Ubuntu VM with Claude Code, OpenAI Codex CLI or GitHub Copilot CLI, optionally with your git repository pushed in | [Coding Agents](https://makeprog.com/Products/VirtualProg/help/codingagents.html#quick-start-let-claude-code-set-it-up) |
+| [**VirtualProgK3sCluster**](.claude/skills/VirtualProgK3sCluster/SKILL.md) | A k3s Kubernetes cluster: one server and 1–10 agents on their own network with static IPs, and a kubeconfig so `kubectl` works from the Mac | [A k3s Cluster](https://makeprog.com/Products/VirtualProg/help/cloudimages.html#a-k3s-cluster) |
+| [**VirtualProgContainerHost**](.claude/skills/VirtualProgContainerHost/SKILL.md) | A Docker or rootless Podman host VM with a static IP and optional Rosetta for `amd64` images; `docker` or `podman` on the Mac runs in it, no Docker Desktop needed | [A Docker or Podman Host](https://makeprog.com/Products/VirtualProg/help/cloudimages.html#a-docker-or-podman-host) |
+
+**Install a skill:** copy its folder into `~/.claude/skills/` (for example
+`~/.claude/skills/VirtualProgK3sCluster/SKILL.md`), start Claude Code and type its name as a
+command, such as `/VirtualProgK3sCluster`. Each Help section above has the exact steps.
 
 ## Before you open an issue
 
