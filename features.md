@@ -465,6 +465,9 @@ attaches, with **Auto Update Guest Tools** (also at the macOS login window) and 
 
 - **Password-protected VMs** with **Touch ID** unlock and automatic re-lock.
 - Per-VM permissions for **screenshots**, **screen recording** and **usage statistics**.
+- **SSH Keys** (Tools ▸ SSH Keys): generate or import keys kept in the VM storage folder; VMs from
+  cloud images get the default key, so the SSH terminal, `vpvm ssh` and the Claude Code skills sign
+  in without a password. Also in the web dashboard, the iPhone, iPad and Android apps and every CLI.
 - **Permissions** screen for microphone, camera, screen recording and local network.
 - Built-in server security:
   - **Token authentication** (master token, regenerate and copy).

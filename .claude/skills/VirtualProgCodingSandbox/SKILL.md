@@ -11,7 +11,7 @@ there. If the user asks, it also pushes a git repository in. Don't run the agent
 tasks, merge their work back or drive the VM's screen.
 
 Uses the `virtualprog` MCP tools (`vm_list`, `vm_manage`, `vm_config_device`, `vm_power`,
-`vm_query`). If they aren't available, tell the user to add the MCP server
+`vm_query`, `ssh_keys`). If they aren't available, tell the user to add the MCP server
 (`claude mcp add virtualprog -- /path/to/vpvm mcp --mode full`) and stop.
 Background: [Coding Agents in a VM](https://makeprog.com/Products/VirtualProg/help/codingagents.html).
 
@@ -25,8 +25,8 @@ the repository in a second call; offer the defaults as options, "Other" lets the
 - **Username** (default `dev`).
 - **Coding agents** (multiSelect; at least one): **Claude Code**, **OpenAI Codex CLI**,
   **GitHub Copilot CLI**.
-- **Sign-in method**: **SSH key** (recommended: nothing secret passes through the chat) or
-  **Password**.
+- **Sign-in method**: **VirtualProg SSH key** (recommended: VirtualProg's default key, kept in
+  Tools ▸ SSH Keys; nothing secret passes through the chat) or **Password**.
 - Optionally, **extra packages** for their project (for example `golang`, `default-jdk`).
 - **Push a repository into the sandbox?** **No**, **Current repo** (show its path; offer it
   only if the working directory is in a git repo) or **Other path**.
@@ -40,18 +40,13 @@ lists anything, show it and ask before pushing.
 
 Then, depending on the sign-in method:
 
-**SSH key**
-1. List the public keys: `ls ~/.ssh/*.pub`. If there are several, ask which one; if there is
-   one, use it. If Claude Code can't read `~/.ssh`, ask the user to paste the public key to
-   use instead (`cat ~/.ssh/<key>.pub` in their own Terminal; a public key is safe to share).
-2. If there is none, ask before creating one. Suggest a key just for sandboxes,
-   `<keydir>/id_ed25519_sandbox`, where `<keydir>` is normally `~/.ssh`. First check that
-   Claude Code can write it:
-   `mkdir -p ~/.ssh && chmod 700 ~/.ssh && : > ~/.ssh/.vp-write-test && rm ~/.ssh/.vp-write-test`.
-   If that fails, follow [SSH key folder](#ssh-key-folder). Then:
-   `ssh-keygen -t ed25519 -N '' -C claude-sandbox -f <keydir>/id_ed25519_sandbox`
-   (or let the user create it themselves and give the path).
-3. Read the `.pub` file's text for `ssh_key`. Never read or print the private key.
+**VirtualProg SSH key**
+1. `ssh_keys list`. If there's no `ssh_keys` tool, VirtualProg is older than 2.24: ask the
+   user to update it, or to choose Password, and stop until then.
+2. If no key is marked default, `ssh_keys create` (it becomes the default, named
+   `VirtualProg`). VirtualProg makes and keeps the key; Claude Code never writes or reads it.
+3. Note the default key's `privateKeyPath` as `<key>`. If it's missing, VirtualProg runs on
+   another Mac: say this skill needs it on this Mac, and stop.
 
 **Password**
 1. VirtualProg takes the password only in the create call, and the MCP server offers
@@ -111,10 +106,10 @@ Then, depending on the sign-in method:
    ```
 
 2. `vm_manage create` with `image: "ubuntu-cloud"`, `vm: <name>`, `user: <username>`,
-   `user_data`, `cpu: 4`, `memory: 8192`, `disk: 40`, `headless: true`, and either
-   `ssh_key` (the .pub text) or `password`. VirtualProg refuses a cloud image without one of
-   them, and doesn't count credentials set in User Data. The password is encrypted before it's
-   sent and turns on SSH password sign-in. Never put the password in the User Data.
+   `user_data`, `cpu: 4`, `memory: 8192`, `disk: 40`, `headless: true`. VirtualProg adds its
+   default SSH key by itself. With Password, also pass `password` and `no_default_key: true`;
+   the password is encrypted before it's sent and turns on SSH password sign-in. Never put the
+   password in the User Data.
 3. The VM is created stopped. Isolate it before the first start (no clipboard, file copy,
    shared folders or USB; the network stays NAT so the agents can reach their models):
    `vm_config_device isolate` with `vm: <name>`.
@@ -128,11 +123,14 @@ Then, depending on the sign-in method:
    `git -C <repo> remote`):
    `git -C <repo> remote add <remote> ssh://<username>@<ip>/home/<username>/project`
 2. Push:
-   - **SSH key:** push it yourself:
-     `GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" git -C <repo> push <remote> HEAD:<branch>`
-     (add `-i <keydir>/<key> -o IdentitiesOnly=yes` to the ssh command for a key that isn't a
-     default one, and `-o UserKnownHostsFile=<keydir>/known_hosts` when `<keydir>` isn't
-     `~/.ssh`).
+   - **VirtualProg SSH key:** push it yourself, and set the key for this remote only, so later
+     fetches and pushes use it too:
+
+     ```bash
+     git -C <repo> config remote.<remote>.sshCommand 'ssh -i "<key>" -o IdentitiesOnly=yes'
+     GIT_SSH_COMMAND='ssh -i "<key>" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new' \
+       git -C <repo> push <remote> HEAD:<branch>
+     ```
    - **Password:** ssh reads it from the terminal, so pass it through a throwaway askpass
      script in a private temporary folder (the session's scratchpad if there is one, else
      `mktemp -d`; never in the repo), and delete the script right after:
@@ -159,13 +157,12 @@ Then, depending on the sign-in method:
 Get the IP from the `ready` result (or `vm_query ip`) and tell the user:
 
 ```bash
-ssh <username>@<ip>
+ssh -i "<key>" <username>@<ip>
 ```
 
-then the command of each agent they chose (`claude`, `codex`, `copilot`).
-
-With a key that isn't one ssh tries by default (such as `id_ed25519_sandbox`), add
-`-i <keydir>/<key>` to the ssh command.
+(with Password, just `ssh <username>@<ip>`), then the command of each agent they chose
+(`claude`, `codex`, `copilot`). `vpvm ssh <name>` and the SSH terminal in VirtualProg's VM
+window sign in with the key too, with no `-i`.
 
 Add in a few lines:
 - Sign each agent in inside the VM, on first run: Claude Code with an Anthropic account or
@@ -183,29 +180,3 @@ Add in a few lines:
   `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`,
   `copilot --allow-all-tools`. Only mention the agents they chose.
 - Before risky runs, shut the VM down and take a checkpoint so it can be rolled back.
-
-## SSH key folder
-
-Used when Claude Code can't write `~/.ssh` for a new key (the user declined the permission
-prompt, or a sandbox or deny rule blocks it). Say in one line why it matters: the sandbox key
-is a private key, and Claude Code can't write `~/.ssh`. Then ask with AskUserQuestion:
-
-- **Allow `~/.ssh`** (recommended): approve the write when Claude Code asks, or allow it with
-  `/permissions`, then run the check again.
-- **Another folder**: the user names a folder Claude Code may write, such as `~/vp-keys`.
-  Refuse a folder inside a git work tree (`git -C <folder> rev-parse --is-inside-work-tree`
-  succeeds) or a synced one (iCloud Drive, Dropbox, OneDrive, Google Drive): it would hold a
-  private key. Create it with `mkdir -p <folder> && chmod 700 <folder>`, run the same check
-  there, and use it as `<keydir>`.
-- **I'll create the key myself**: the user runs
-  `ssh-keygen -t ed25519 -N '' -C claude-sandbox -f ~/.ssh/id_ed25519_sandbox` in their own
-  Terminal and pastes the output of `cat ~/.ssh/id_ed25519_sandbox.pub`. `<keydir>` stays
-  `~/.ssh`. If Claude Code can't read the private key either, give the user the push command
-  to run themselves.
-- **Password instead**: use the password sign-in method.
-- **Cancel**.
-
-Never put the key in the project folder (one `git add` away from being published) or in the
-VM's bundle (clones, exports, templates and registry pushes copy the bundle, key included).
-
-When `<keydir>` isn't `~/.ssh`, write its full path wherever this skill shows `<keydir>`.

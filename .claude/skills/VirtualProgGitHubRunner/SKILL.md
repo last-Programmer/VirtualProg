@@ -13,7 +13,7 @@ the runners online in GitHub and a clear summary. Don't change the user's workfl
 their repositories; give them the line to add.
 
 Uses the `virtualprog` MCP tools (`vm_list`, `vm_manage`, `vm_config_set`, `vm_power`,
-`vm_query`, `checkpoint_manage`, `checkpoint_query`; load their schemas with ToolSearch if
+`vm_query`, `checkpoint_manage`, `checkpoint_query`, `ssh_keys`; load their schemas with ToolSearch if
 they're deferred), the GitHub CLI `gh`, and the script `vp-github-runner` in this skill's
 folder (its base directory).
 Background: [Cloud Images](https://makeprog.com/Products/VirtualProg/help/cloudimages.html#a-github-actions-runner).
@@ -64,11 +64,9 @@ Stop with a short, actionable message if a required check fails:
 - **jq:** `command -v jq` (part of macOS 15 and later; else `brew install jq`).
 - **Memory and cores** (`sysctl -n hw.memsize hw.ncpu`) for the size and slot questions.
 - **Rosetta** (only matters if the user wants it): `/usr/bin/arch -x86_64 /usr/bin/true`.
-- **SSH key folder** (`<keydir>`, normally `~/.ssh`): the skill keeps a key there that's
-  used only for these VMs. Check that Claude Code can write it, before anything is created:
-  `mkdir -p ~/.ssh && chmod 700 ~/.ssh && : > ~/.ssh/.vp-write-test && rm ~/.ssh/.vp-write-test`.
-  If that fails (the user declined the permission prompt, or a sandbox or deny rule blocks
-  `~/.ssh`), follow [SSH key folder](#ssh-key-folder) before going on.
+- **SSH keys:** `ssh_keys list` must work. If there's no `ssh_keys` tool, VirtualProg is older
+  than 2.24: ask the user to update it. If the list has no `privateKeyPath`, VirtualProg runs
+  on another Mac; this skill needs it on this one.
 
 ## 2. Ask
 
@@ -136,7 +134,7 @@ Show a short plan and ask to go ahead (AskUserQuestion: **Set it up** / **Change
 - the job VMs: `<slots>` slots, each a fresh linked clone per job, using up to
   `<slots × memory>` of memory while the runner service runs;
 - the changes on the Mac:
-  - a new SSH key `<keydir>/id_ed25519_<name>`, used only for these VMs;
+  - a new SSH key `runner-<name>` in VirtualProg's SSH Keys, used only for these VMs;
   - the runner service: the script and settings in
     `~/Library/Application Support/VirtualProgGitHubRunner/`, the launchd agent
     `~/Library/LaunchAgents/com.makeprog.virtualprog.github-runner.<name>.plist` (starts at
@@ -146,14 +144,10 @@ Show a short plan and ask to go ahead (AskUserQuestion: **Set it up** / **Change
 
 ## 4. SSH key
 
-If `<keydir>/id_ed25519_<name>` exists (a re-run for the same name), reuse it. Otherwise:
-
-```bash
-mkdir -p <keydir> && chmod 700 <keydir>
-ssh-keygen -t ed25519 -N '' -C "vp-<name>" -f <keydir>/id_ed25519_<name>
-```
-
-Read `<keydir>/id_ed25519_<name>.pub` for `ssh_key`. The VM account is `runner`.
+VirtualProg makes and keeps the key in Tools ▸ SSH Keys; Claude Code never writes or reads the
+private key. If `ssh_keys list` has `runner-<name>` (a re-run for the same name), reuse it.
+Otherwise `ssh_keys create` with `name: "runner-<name>"` (not `make_default`). Note its
+`privateKeyPath` as `<key>`. The VM account is `runner`.
 
 ## 5. Create the base VM
 
@@ -260,7 +254,8 @@ Read `<keydir>/id_ed25519_<name>.pub` for `ssh_key`. The VM account is `runner`.
    keys), so every `runcmd` line must be safe to repeat: the install script returns at once,
    and `mount … || true` allows an already mounted share.
 2. `vm_manage create`: `image: "ubuntu-cloud"`, `vm: <name>-base`, `user: "runner"`,
-   `ssh_key`, `user_data`, `cpu`, `memory` (MB), `disk` (GB) and `headless: true`.
+   `ssh_key_name: "runner-<name>"`, `user_data`, `cpu`, `memory` (MB), `disk` (GB) and
+   `headless: true`.
 3. Creation runs in the background (the first time, VirtualProg downloads the Ubuntu cloud
    image): poll `vm_query status` until the VM exists and is stopped.
 4. If Rosetta was chosen: `vm_config_set` with `section: "rosetta"` and
@@ -278,7 +273,7 @@ Tell the user this takes 3–6 minutes. `vm_power start`, then `vm_query ready` 
 `vm_query cloud_init_logs`, explain the cause in plain words (for example "the VM couldn't
 reach github.com"), then go to step 10.
 
-Then check over SSH. Use `ssh -i <keydir>/id_ed25519_<name> -o IdentitiesOnly=yes
+Then check over SSH. Use `ssh -i "<key>" -o IdentitiesOnly=yes
 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR runner@<ip>`,
 which doesn't record host keys, since every job VM gets new ones:
 
@@ -333,7 +328,7 @@ Poll `vm_query status` until it's `stopped`.
    RUNNER_GROUP_ID=1               # the runner group's id (organizations)
    MAX_JOB_MINUTES=360             # a job running longer has its VM stopped and replaced
    SSH_USER=runner
-   SSH_KEY="<keydir>/id_ed25519_<name>"   # full path: "$HOME/…" or "/Users/…", never "~/…"
+   SSH_KEY="<key>"                 # runner-<name>'s privateKeyPath; keep the key's name in SSH Keys
    VPVM="<vpvm path>"
    GH="<output of command -v gh>"
    ```
@@ -390,7 +385,7 @@ jobs:
     "$R" stop <name>          # stop taking jobs; removes the job VMs and runners
     "$R" start <name>         # start again (also happens at login)
 
-**Files on your Mac**: SSH key `<keydir>/id_ed25519_<name>`; script and settings in
+**Files on your Mac**: SSH key `runner-<name>` in VirtualProg's Tools ▸ SSH Keys; script and settings in
 `~/Library/Application Support/VirtualProgGitHubRunner/`; launchd agent
 `~/Library/LaunchAgents/com.makeprog.virtualprog.github-runner.<name>.plist`; log
 `~/Library/Logs/VirtualProgGitHubRunner/<name>.log`.
@@ -450,7 +445,7 @@ Then a **Good to know** list:
      GitHub, and removes the launchd agent.
   2. Delete the base VM `<name>-base` in VirtualProg.
   3. Delete the folder `~/Library/Application Support/VirtualProgGitHubRunner/<name>` and the
-     key `<keydir>/id_ed25519_<name>` (and `.pub`).
+     key `runner-<name>` in Tools ▸ SSH Keys.
 
 ## Updating the base VM
 
@@ -476,33 +471,6 @@ When asked to update the base VM, or to add tools to it, for a runner set this s
    log for `ready in` lines.
 6. Older checkpoints can stay. Each one only holds the changes made after the previous one.
 
-## SSH key folder
-
-Used when step 1's check of `~/.ssh` fails. Say in one line why it matters: the skill makes a
-private key just for these VMs, and Claude Code can't write `~/.ssh`. Then ask with
-AskUserQuestion:
-
-- **Allow `~/.ssh`** (recommended): approve the write when Claude Code asks, or allow it with
-  `/permissions`, then run the check again.
-- **Another folder**: the user names a folder Claude Code may write, such as `~/vp-keys`.
-  Refuse a folder inside a git work tree (`git -C <folder> rev-parse --is-inside-work-tree`
-  succeeds) or a synced one (iCloud Drive, Dropbox, OneDrive, Google Drive): it would hold a
-  private key. Create it with `mkdir -p <folder> && chmod 700 <folder>`, run the same check
-  there, and use it as `<keydir>`.
-- **I'll create the key myself**: the user runs
-  `ssh-keygen -t ed25519 -N '' -C "vp-<name>" -f ~/.ssh/id_ed25519_<name>` in their own
-  Terminal and pastes the output of `cat ~/.ssh/id_ed25519_<name>.pub` (a public key is safe
-  to share). `<keydir>` stays `~/.ssh`. If Claude Code can't read the private key either, the
-  SSH steps fail: then give the user each SSH command to run and ask for its output.
-- **Cancel**.
-
-Never put the key in the project folder (one `git add` away from being published) or in a VM's
-bundle (clones, exports, templates and registry pushes copy the bundle, key included).
-
-When `<keydir>` isn't `~/.ssh`, write its full path wherever this skill shows `<keydir>`.
-Nothing else is written to `~/.ssh`: the SSH commands here and in the runner service don't
-record host keys, and the service reads the key from the path in `runner.conf`.
-
 ## Troubleshooting
 
 All lines are in the log (`"$R" logs <name>`); each failed step is retried with a growing
@@ -516,6 +484,7 @@ delay of up to 5 minutes.
 | `couldn't make the linked clone` | `checkpoint_query list` for the base VM | The checkpoint in `runner.conf` doesn't exist, or the base VM is running a checkpoint operation |
 | `didn't become ready within 5 minutes` | `vm_query cloud_init_logs` for the job VM | A `runcmd` line that fails when it runs again; or the Mac is short of memory |
 | `couldn't start the runner` | `ssh` into the job VM (IP from `vm_query ip`) and `systemctl status vp-runner-job` | The base VM wasn't set up by this skill, or the SSH key in `runner.conf` doesn't match |
+| `Permission denied (publickey)` or the key file can't be read | `ls -l "$SSH_KEY"` from `runner.conf` | The key `runner-<name>` was renamed or deleted in Tools ▸ SSH Keys: rename it back, or set `SSH_KEY` to its new `privateKeyPath` and restart. If the VM storage folder is in Documents, Desktop or iCloud Drive, macOS privacy settings can block the service: move the storage folder elsewhere |
 | Jobs stay queued: "Waiting for a runner" | `"$R" status <name>` | The workflow's `runs-on` labels don't all match the runners' labels, or every slot is busy |
 | amd64 container: "exec format error" | `cat /proc/sys/fs/binfmt_misc/rosetta` in a job VM | Rosetta not on for the base VM, or not installed on the Mac |
 | Job failed: "lost communication with the server" | the log around that time | VirtualProg quit, the Mac slept for a long time, or the VM passed `MAX_JOB_MINUTES` |
